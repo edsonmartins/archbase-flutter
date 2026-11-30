@@ -113,7 +113,8 @@ void main() {
       }
     });
 
-    test('403 sem código: refresh funciona, retry volta 403 → propaga sem logout',
+    test(
+        '403 sem código: refresh funciona, retry volta 403 → propaga sem logout',
         () async {
       await storage.writeSecure(ArchbaseStorageKeys.accessToken, 'token');
       final t = build((_) => (403, {'status': 403, 'error': 'Forbidden'}));
@@ -190,8 +191,8 @@ void main() {
     });
 
     test('header explícito na requisição prevalece', () async {
-      await storage.writeSecure(ArchbaseStorageKeys.accessToken,
-          _jwt({'tenantId': 'filial-sp'}));
+      await storage.writeSecure(
+          ArchbaseStorageKeys.accessToken, _jwt({'tenantId': 'filial-sp'}));
       final t = build((_) => (200, {}), tenantId: 'archbase');
 
       await t.dio.get('/api/v1/pedidos',
