@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.3 — falta de permissão não desloga, e o tenant segue o token
+
+### Corrigido
+- **`ArchbaseAuthInterceptor` desligava a sessão a cada 403 de permissão.** Num 403, o interceptor fazia refresh e repetia a chamada; se a repetição voltasse com erro, o mesmo `catch` da falha do refresh chamava `onAuthFailure` (logout). Desde o archbase-security 3.5.1 a negação de `@HasPermission` responde 403 `ACCESS_DENIED` (antes, 500), e toda tela sem permissão mandava o usuário para o login. Agora:
+  - 403 com código de autorização (`ACCESS_DENIED`, `COMPANY_NOT_ALLOWED`, `TENANT_MISMATCH`, `TENANT_REQUIRED`; lido de `code` ou `error`) propaga direto, sem refresh;
+  - só a falha do **refresh** chama `onAuthFailure`; se a repetição falhar, o erro dela propaga e a sessão continua.
+- **`X-TENANT-ID` segue o tenant do token.** O header saía sempre com `ArchbaseConfig.tenantId`. Quem entrava em outro tenant (o login do backend 4.x aceita `tenantId` no corpo) mandava o tenant antigo, o backend recusava com 403 por divergência e, pelo item acima, o usuário era deslogado. O header passa a sair do claim `tenantId` do access token; sem token (login) ou com token sem o claim, vale `ArchbaseConfig.tenantId`. Um `X-TENANT-ID` posto na própria requisição prevalece, e a repetição depois do refresh usa o tenant do token novo.
+
+### Adicionado
+- **`ArchbaseAuthInterceptor.retryAdapter`** — adapter da repetição depois do refresh. O `ArchbaseApiClient` passa o do próprio cliente; antes a repetição saía sempre pelo adapter padrão do Dio.
+- **`ArchbaseAuthInterceptor.tenantOfToken`** e **`authorizationErrorCodes`**, públicos.
+
 ## 0.8.2 — token lido da memória, não do armazenamento seguro a cada requisição
 
 ### Corrigido

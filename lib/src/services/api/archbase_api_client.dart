@@ -81,6 +81,7 @@ class ArchbaseApiClient extends ArchbaseService {
         storage: storage,
         publicPaths: cfg.publicPaths,
         tenantId: cfg.tenantId,
+        retryAdapter: dio.httpClientAdapter,
         authorizationScheme: cfg.authorizationScheme,
         deviceIdProvider: _deviceIdProvider ??
             () async => storage.read(ArchbaseStorageKeys.deviceId),

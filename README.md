@@ -58,7 +58,7 @@ Future<void> main() async {
         ArchbaseEnv.homolog: 'https://api-homolog.exemplo.com.br',
         ArchbaseEnv.prod: 'https://api.exemplo.com.br',
       },
-      tenantId: 'tenant-x',
+      tenantId: 'tenant-x', // usado no login; com sessão, vale o tenant do token
     ),
   );
 
@@ -98,7 +98,7 @@ Após o `init`, ficam disponíveis (sem container DI):
 - `SyncOperation`, `SyncMethod` — modelo da fila offline
 
 ### `services/`
-- **api** — `ArchbaseApiClient` com `getJson`, `getList`, `getPaged`, `postJson`, `putJson`, `delete`, `upload`. Interceptors de auth (Bearer + refresh coordenado em 401), logging conciso, normalização de erros
+- **api** — `ArchbaseApiClient` com `getJson`, `getList`, `getPaged`, `postJson`, `putJson`, `delete`, `upload`. Interceptors de auth (Bearer, `X-TENANT-ID` do claim `tenantId` do token, refresh coordenado em 401; 403 de permissão propaga sem deslogar), logging conciso, normalização de erros
 - **auth** — `ArchbaseAuthService<U extends ArchbaseUser>` abstrata (você implementa `performLogin` e `performRefresh` — o resto está pronto). `SimpleArchbaseUser` para casos simples. `ArchbaseTokenHolder` para persistência segura
 - **cache** — `ArchbaseCacheService` com TTL, purge automática
 - **connectivity** — `ArchbaseConnectivityService` com `isConnected`, tipo de conexão, streams `onConnected/onDisconnected`

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 
@@ -12,7 +13,18 @@ typedef RefreshTokenCallback = Future<String> Function();
 /// Função opcional disparada quando o refresh falha (logout).
 typedef OnAuthFailure = Future<void> Function();
 
-/// Anexa o `Bearer` token e tenta refresh automático em 401.
+/// Anexa o `Bearer` token e o `X-TENANT-ID`, e tenta refresh automático em 401.
+///
+/// **Tenant.** O `X-TENANT-ID` sai do claim `tenantId` do access token (o tenant em que o usuário
+/// entrou); sem token, ou com token sem o claim, vale o [tenantId] da configuração. O backend
+/// Archbase recusa com 403 o header que diverge do tenant do token, então mandar o tenant fixo
+/// quebrava quem entrava em outro tenant pelo `tenantId` do login. Um `X-TENANT-ID` posto na
+/// própria requisição prevalece.
+///
+/// **403.** Os de autorização ([authorizationErrorCodes]) propagam sem refresh. Os demais ainda
+/// ganham uma tentativa de refresh e repetição, para backends que respondem 403 a token revogado.
+/// Só a falha do **refresh** chama [onAuthFailure]: se a repetição falhar, o erro dela propaga e
+/// a sessão continua.
 class ArchbaseAuthInterceptor extends Interceptor {
   ArchbaseAuthInterceptor({
     required this.storage,
@@ -24,6 +36,7 @@ class ArchbaseAuthInterceptor extends Interceptor {
     this.deviceIdProvider,
     this.appVersionProvider,
     this.platformProvider,
+    this.retryAdapter,
   });
 
   final ArchbaseStorageService storage;
@@ -42,6 +55,21 @@ class ArchbaseAuthInterceptor extends Interceptor {
   final FutureOr<String?> Function()? appVersionProvider;
   final FutureOr<String?> Function()? platformProvider;
 
+  /// Adapter usado na repetição depois do refresh. O [ArchbaseApiClient] passa o do próprio
+  /// cliente, para a repetição sair pelo mesmo transporte; sem ele, vale o padrão do Dio.
+  final HttpClientAdapter? retryAdapter;
+
+  /// Códigos de 403 que são falta de permissão, não de sessão: refresh não muda o resultado.
+  static const Set<String> authorizationErrorCodes = {
+    'ACCESS_DENIED',
+    'COMPANY_NOT_ALLOWED',
+    'TENANT_MISMATCH',
+    'TENANT_REQUIRED',
+  };
+
+  static const String _tenantHeader = 'X-TENANT-ID';
+  static const String _tenantAutoExtra = '__tenantAuto';
+
   // Garante que múltiplos 401 paralelos resultem em UM único refresh.
   Completer<String>? _refreshing;
 
@@ -54,14 +82,19 @@ class ArchbaseAuthInterceptor extends Interceptor {
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
+    String? token;
     if (!_isPublic(options.path)) {
-      final token = await storage.readSecure(ArchbaseStorageKeys.accessToken);
+      token = await storage.readSecure(ArchbaseStorageKeys.accessToken);
       if (token != null && token.isNotEmpty) {
         options.headers['Authorization'] = _authorization(token);
       }
     }
-    if (tenantId != null) {
-      options.headers.putIfAbsent('X-TENANT-ID', () => tenantId);
+    if (!options.headers.containsKey(_tenantHeader)) {
+      final tenant = tenantOfToken(token) ?? tenantId;
+      if (tenant != null) {
+        options.headers[_tenantHeader] = tenant;
+        options.extra[_tenantAutoExtra] = true;
+      }
     }
     final deviceId = await _maybe(deviceIdProvider);
     if (deviceId != null) options.headers['X-Device-Id'] = deviceId;
@@ -78,10 +111,9 @@ class ArchbaseAuthInterceptor extends Interceptor {
     DioException err,
     ErrorInterceptorHandler handler,
   ) async {
-    // 401 (não autenticado) e 403 (token revogado/expirado — alguns backends, como o archbase
-    // security, devolvem 403 quando validam o token contra o store anti-revogação). Nos dois casos
-    // vale UMA tentativa de refresh+retry (protegida por `__retried` contra loop): se for um 403 de
-    // autorização real (sem permissão), o retry cai no mesmo 403 e propaga.
+    // 401 (não autenticado) e 403 sem código de autorização (backends que respondem 403 a token
+    // revogado): UMA tentativa de refresh+retry, protegida por `__retried` contra loop. 403 com
+    // código de autorização (ACCESS_DENIED etc.) propaga direto — refresh não dá permissão.
     final code = err.response?.statusCode;
     final isAuthError = code == 401 || code == 403;
     final isRefreshCall = err.requestOptions.extra['__isRefresh'] == true;
@@ -93,23 +125,68 @@ class ArchbaseAuthInterceptor extends Interceptor {
         isRefreshCall ||
         hasRetried ||
         noAuthRetry ||
-        _isPublic(err.requestOptions.path)) {
+        _isPublic(err.requestOptions.path) ||
+        (code == 403 && _isAuthorizationDenial(err.response?.data))) {
       handler.next(err);
       return;
     }
 
+    final String newToken;
     try {
-      final newToken = await _coordinatedRefresh();
-      final retryRequest = err.requestOptions.copyWith();
-      retryRequest.headers['Authorization'] = _authorization(newToken);
-      retryRequest.extra = {...retryRequest.extra, '__retried': true};
-
-      final dio = Dio(BaseOptions(baseUrl: retryRequest.baseUrl));
-      final response = await dio.fetch(retryRequest);
-      handler.resolve(response);
-    } catch (refreshError) {
+      newToken = await _coordinatedRefresh();
+    } catch (_) {
+      // Só aqui a sessão acabou: o refresh foi recusado.
       await onAuthFailure?.call();
       handler.next(err);
+      return;
+    }
+
+    final retryRequest = err.requestOptions.copyWith();
+    retryRequest.headers['Authorization'] = _authorization(newToken);
+    if (retryRequest.extra[_tenantAutoExtra] == true) {
+      final tenant = tenantOfToken(newToken) ?? tenantId;
+      if (tenant != null) retryRequest.headers[_tenantHeader] = tenant;
+    }
+    retryRequest.extra = {...retryRequest.extra, '__retried': true};
+
+    final dio = Dio(BaseOptions(baseUrl: retryRequest.baseUrl));
+    if (retryAdapter != null) dio.httpClientAdapter = retryAdapter!;
+    try {
+      handler.resolve(await dio.fetch(retryRequest));
+    } on DioException catch (retryError) {
+      // A sessão foi renovada; o erro é da própria chamada (ex.: 403 de permissão). Propaga.
+      handler.next(retryError);
+    }
+  }
+
+  static bool _isAuthorizationDenial(Object? data) {
+    Object? body = data;
+    if (body is String && body.isNotEmpty) {
+      try {
+        body = jsonDecode(body);
+      } catch (_) {
+        return false;
+      }
+    }
+    if (body is! Map) return false;
+    final code = body['code'] ?? body['error'];
+    return code is String && authorizationErrorCodes.contains(code);
+  }
+
+  /// Tenant do claim `tenantId` de um JWT, ou `null` se o token não for JWT ou não tiver o claim.
+  /// Só lê o payload: a assinatura é conferida pelo backend.
+  static String? tenantOfToken(String? token) {
+    if (token == null) return null;
+    final parts = token.split('.');
+    if (parts.length != 3) return null;
+    try {
+      final payload = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+      final tenant = payload is Map ? payload['tenantId'] : null;
+      return tenant is String && tenant.isNotEmpty ? tenant : null;
+    } catch (_) {
+      return null;
     }
   }
 
