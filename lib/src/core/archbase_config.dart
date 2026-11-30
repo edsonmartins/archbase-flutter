@@ -40,7 +40,8 @@ class ArchbaseConfig {
   /// [ArchbaseBootstrap.switchEnvironment].
   final ArchbaseEnv currentEnv;
 
-  /// Identificador de tenant enviado no header `X-TENANT-ID`.
+  /// Tenant enviado no header `X-TENANT-ID` quando não há token (login) ou o token não traz o
+  /// claim `tenantId`. Com sessão, vale o tenant do token (ver [ArchbaseAuthInterceptor]).
   final String? tenantId;
 
   final Duration connectTimeout;
