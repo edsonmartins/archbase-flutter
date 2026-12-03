@@ -99,6 +99,13 @@ abstract class ArchbaseAuthService<U extends ArchbaseUser>
 
   Future<U> login(Map<String, dynamic> credentials) async {
     final result = await performLogin(credentials);
+    return establishSession(result);
+  }
+
+  /// Persiste tokens e usuário e marca a sessão como aberta. É o fim de [login]; subclasses que
+  /// completam o login em mais de um passo (ex.: MFA) chamam daqui.
+  @protected
+  Future<U> establishSession(ArchbaseLoginResult<U> result) async {
     await tokens.save(result.tokens);
     await tokens.saveUserJson(result.user.toJson());
     currentUser.value = result.user;
@@ -137,13 +144,23 @@ abstract class ArchbaseAuthService<U extends ArchbaseUser>
   // ---- Refresh -----------------------------------------------------------
 
   Future<String> _refreshFlow() async {
+    final newTokens = await refreshSession();
+    await tokens.save(newTokens);
+    return newTokens.accessToken;
+  }
+
+  /// Obtém um par novo quando o backend recusa o access token (401). Chamado pelo
+  /// interceptor, uma vez por rajada de 401; a falha (qualquer exceção) derruba a sessão local.
+  ///
+  /// Padrão: lê o refresh token guardado e chama [performRefresh]. Sessões sem refresh token
+  /// (ex.: troca de token de IdP) sobrescrevem.
+  @protected
+  Future<ArchbaseTokenSet> refreshSession() async {
     final refresh = await tokens.readRefreshToken();
     if (refresh == null || refresh.isEmpty) {
       throw RefreshFailedException('Sem refresh token armazenado');
     }
-    final newTokens = await performRefresh(refresh);
-    await tokens.save(newTokens);
-    return newTokens.accessToken;
+    return performRefresh(refresh);
   }
 
   // ---- Helpers para o app ------------------------------------------------

@@ -17,6 +17,12 @@
 ### Adicionado
 - **`ArchbaseSecurityAuthService<U>`** — `ArchbaseAuthService` pronto para o archbase-security: login (`username` ou `email`, `tenantId`, `context`), refresh com `{token}` e logout padrão. Recusas tipadas: 401 → `InvalidCredentialsException`, 429 → `AccountLockedException`, `CREDENTIALS_EXPIRED` → `CredentialsExpiredException` (nova).
 - O demo usa o `ArchbaseSecurityAuthService`, e o mock responde nas rotas e no formato do backend real.
+- **MFA.** Com segundo fator, o login responde `mfa_required` + `challenge_token`: `ArchbaseSecurityAuthService.login` lança `MfaRequiredException` e guarda o desafio em `pendingMfa` (só em memória — nunca como token de sessão); `verifyMfa(code)` faz `POST /api/v1/auth/mfa/verify` `{challengeToken, code}` e abre a sessão. Código errado mantém o desafio; `cancelMfa()` o descarta.
+- **Seleção de tenant.** `tenantId` nas credenciais vai no corpo do login. `TENANT_SELECTION_REQUIRED` vira `TenantSelectionRequiredException` já com as opções de `GET /api/v1/auth/tenants?email=` (`ArchbaseTenantOption`); `fetchTenants(email)` fica público.
+- **Senha.** `changePassword(...)` (`PATCH /api/v1/user`, mensagem do 400 em `ApiException`), `sendResetPasswordEmail(email)` e `resetPassword(email:, code:, newPassword:)` nas rotas reais. `ArchbaseSecurityRoutes` concentra essas rotas.
+- **IdP externo — `ArchbaseOidcAuthService<U>`.** Troca o access token do IdP por sessão local (`POST /api/v1/auth/oidc/exchange`). A sessão não tem refresh token: no 401 o interceptor chama `refreshSession()`, que pede um token novo ao IdP e troca de novo. O cliente OIDC é do app, via `ArchbaseIdpTokenProvider` (`signIn`/`refresh`; README mostra com `flutter_appauth`, que **não** vira dependência). `logoutWithIdp()` faz o logout do core e `POST /api/v1/auth/oidc/logout` com o token do IdP, e devolve `end_session_endpoint` e `id_token` para o app encerrar a sessão no IdP. O login limpa o refresh token de sessão anterior (`ArchbaseTokenHolder.save` mantém o antigo quando vem `null`).
+- **`ArchbaseAuthService.establishSession` e `refreshSession`** (protegidos) — o fim do login e a renovação no 401, sobrescrevíveis por fluxos de mais de um passo ou sem refresh token.
+- **`extra['__keepAuthorization']`** — o `ArchbaseAuthInterceptor` mantém o `Authorization` posto na própria requisição em vez de trocá-lo pelo token da sessão.
 
 ## 0.8.3 — falta de permissão não desloga, e o tenant segue o token
 

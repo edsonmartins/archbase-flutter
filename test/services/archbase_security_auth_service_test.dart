@@ -221,4 +221,201 @@ void main() {
       expect(t.auth.isAuthenticated.value, isFalse);
     });
   });
+
+  group('MFA', () {
+    ScriptedResponse mfaBackend(RequestOptions o) {
+      if (o.path.endsWith('/auth/login')) {
+        return const ScriptedResponse(
+            200, {'mfa_required': true, 'challenge_token': 'desafio'});
+      }
+      if (o.path.endsWith('/auth/mfa/verify')) {
+        return ScriptedAdapter.bodyOf(o)['code'] == '123456'
+            ? ScriptedResponse(200, _loginBody())
+            : const ScriptedResponse(401, 'Código de verificação inválido');
+      }
+      return const ScriptedResponse(200, {});
+    }
+
+    test('mfa_required: expõe o desafio sem guardá-lo como sessão', () async {
+      final t = await setup(mfaBackend);
+
+      await expectLater(
+        t.auth.login({'email': 'ana@x.com', 'password': 's'}),
+        throwsA(isA<MfaRequiredException>()
+            .having((e) => e.challenge.challengeToken, 'challenge', 'desafio')),
+      );
+
+      expect(t.auth.pendingMfa.value?.challengeToken, 'desafio');
+      expect(t.auth.isAuthenticated.value, isFalse);
+      expect(await t.tokens.readAccessToken(), isNull);
+    });
+
+    test('código errado mantém o desafio; o certo abre a sessão', () async {
+      final t = await setup(mfaBackend);
+      await t.auth.login({'email': 'ana@x.com', 'password': 's'}).catchError(
+          (_) => SimpleArchbaseUser(id: '', displayName: ''));
+
+      await expectLater(t.auth.verifyMfa('000000'),
+          throwsA(isA<InvalidCredentialsException>()));
+      expect(t.auth.pendingMfa.value, isNotNull);
+
+      final user = await t.auth.verifyMfa('123456');
+
+      final verify = t.adapter.requests.last;
+      expect(verify.uri.toString(), 'http://test/api/v1/auth/mfa/verify');
+      expect(ScriptedAdapter.bodyOf(verify),
+          {'challengeToken': 'desafio', 'code': '123456'});
+      expect(verify.headers['Authorization'], isNull);
+      expect(user.email, 'ana@x.com');
+      expect(t.auth.isAuthenticated.value, isTrue);
+      expect(await t.tokens.readAccessToken(), 'acc-1');
+      expect(t.auth.pendingMfa.value, isNull);
+    });
+
+    test('verifyMfa sem desafio pendente falha', () async {
+      final t = await setup(mfaBackend);
+      await expectLater(t.auth.verifyMfa('1'), throwsA(isA<AuthException>()));
+    });
+  });
+
+  group('seleção de tenant', () {
+    test(
+        'TENANT_SELECTION_REQUIRED traz as opções de /tenants e o retry com tenantId entra',
+        () async {
+      final t = await setup((o) {
+        if (o.path.endsWith('/auth/tenants')) {
+          return const ScriptedResponse(200, [
+            {'tenantId': 'sp', 'nome': 'Filial SP', 'descricao': 'São Paulo'},
+            {'tenantId': 'rj', 'nome': null},
+          ]);
+        }
+        final body = ScriptedAdapter.bodyOf(o);
+        return body['tenantId'] == null
+            ? const ScriptedResponse(400, {
+                'error': 'TENANT_SELECTION_REQUIRED',
+                'message': 'Selecione o tenant',
+              })
+            : ScriptedResponse(200, _loginBody());
+      });
+
+      TenantSelectionRequiredException? erro;
+      try {
+        await t.auth.login({'email': 'ana@x.com', 'password': 's'});
+      } on TenantSelectionRequiredException catch (e) {
+        erro = e;
+      }
+
+      expect(erro?.message, 'Selecione o tenant');
+      expect(erro?.email, 'ana@x.com');
+      expect(erro?.options.map((o) => o.tenantId), ['sp', 'rj']);
+      expect(erro?.options.first.label, 'Filial SP');
+      expect(erro?.options.last.label, 'rj');
+      final tenants = t.adapter.requests[1];
+      expect(tenants.method, 'GET');
+      expect(tenants.uri.toString(),
+          'http://test/api/v1/auth/tenants?email=ana%40x.com');
+
+      await t.auth
+          .login({'email': 'ana@x.com', 'password': 's', 'tenantId': 'sp'});
+      expect(t.auth.isAuthenticated.value, isTrue);
+      expect(ScriptedAdapter.bodyOf(t.adapter.requests.last)['tenantId'], 'sp');
+    });
+  });
+
+  group('senha', () {
+    test('changePassword: PATCH /api/v1/user autenticado', () async {
+      final t = await setup((o) => o.path.endsWith('/auth/login')
+          ? ScriptedResponse(200, _loginBody())
+          : const ScriptedResponse(200, null));
+      await t.auth.login({'email': 'ana@x.com', 'password': 's'});
+
+      await t.auth.changePassword(
+        currentPassword: 'velha',
+        newPassword: 'nova',
+        confirmationPassword: 'nova',
+      );
+
+      final req = t.adapter.requests.last;
+      expect(req.method, 'PATCH');
+      expect(req.uri.toString(), 'http://test/api/v1/user');
+      expect(req.headers['Authorization'], 'Bearer acc-1');
+      expect(ScriptedAdapter.bodyOf(req), {
+        'currentPassword': 'velha',
+        'newPassword': 'nova',
+        'confirmationPassword': 'nova',
+      });
+    });
+
+    test(
+        'changePassword recusado: 400 vira ApiException com a mensagem e a sessão fica',
+        () async {
+      final t = await setup((o) => o.path.endsWith('/auth/login')
+          ? ScriptedResponse(200, _loginBody())
+          : const ScriptedResponse(400, {
+              'code':
+                  'br.com.archbase.security.exception.ArchbasePasswordChangeRejectedException',
+              'message': 'Senha incorreta',
+            }));
+      await t.auth.login({'email': 'ana@x.com', 'password': 's'});
+
+      await expectLater(
+        t.auth.changePassword(
+            currentPassword: 'x', newPassword: 'n', confirmationPassword: 'n'),
+        throwsA(isA<ApiException>()
+            .having((e) => e.message, 'message', 'Senha incorreta')
+            .having((e) => e.statusCode, 'status', 400)),
+      );
+      expect(t.auth.isAuthenticated.value, isTrue);
+    });
+
+    test('sendResetPasswordEmail: e-mail no caminho, sem token', () async {
+      final t = await setup((_) => const ScriptedResponse(200, null));
+
+      await t.auth.sendResetPasswordEmail('ana+teste@x.com');
+
+      final req = t.adapter.requests.single;
+      expect(req.method, 'POST');
+      expect(req.uri.toString(),
+          'http://test/api/v1/auth/sendResetPasswordEmail/ana%2Bteste%40x.com');
+    });
+
+    test('resetPassword: corpo {email, passwordResetToken, newPassword}',
+        () async {
+      final t = await setup((_) => const ScriptedResponse(200, null));
+
+      await t.auth.resetPassword(
+          email: 'ana@x.com', code: '845120', newPassword: 'nova');
+
+      final req = t.adapter.requests.single;
+      expect(req.uri.toString(), 'http://test/api/v1/auth/resetPassword');
+      expect(ScriptedAdapter.bodyOf(req), {
+        'email': 'ana@x.com',
+        'passwordResetToken': '845120',
+        'newPassword': 'nova',
+      });
+    });
+
+    test('resetPassword com 429 lança TooManyRequestsException', () async {
+      final t = await setup((_) => const ScriptedResponse(429, {
+            'error': 'TOO_MANY_ATTEMPTS',
+            'message': 'Muitas tentativas',
+            'retryAfterSeconds': 60,
+          }));
+      await expectLater(
+        t.auth.resetPassword(email: 'a@x.com', code: '1', newPassword: 'n'),
+        throwsA(isA<TooManyRequestsException>()
+            .having((e) => e.retryAfterSeconds, 'retryAfterSeconds', 60)),
+      );
+    });
+
+    test('resetPassword com 400 em texto puro expõe a mensagem', () async {
+      final t = await setup(
+          (_) => const ScriptedResponse(400, 'Token de redefinição inválido'));
+      await expectLater(
+        t.auth.resetPassword(email: 'a@x.com', code: '1', newPassword: 'n'),
+        throwsA(isA<ApiException>().having(
+            (e) => e.message, 'message', 'Token de redefinição inválido')),
+      );
+    });
+  });
 }

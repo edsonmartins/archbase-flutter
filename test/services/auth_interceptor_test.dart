@@ -221,4 +221,22 @@ void main() {
       expect(t.adapter.requests.last.headers['X-TENANT-ID'], 'filial-rj');
     });
   });
+
+  test('extra __keepAuthorization preserva o Authorization da requisição',
+      () async {
+    await storage.writeSecure(ArchbaseStorageKeys.accessToken, 'sessao');
+    final t = build((_) => (200, {}));
+
+    await t.dio.post('/api/v1/auth/oidc/logout',
+        options: Options(
+          headers: {'Authorization': 'Bearer idp'},
+          extra: {ArchbaseAuthInterceptor.keepAuthorizationExtra: true},
+        ));
+    await t.dio.get('/api/v1/pedidos',
+        options: Options(headers: {'Authorization': 'Bearer outro'}));
+
+    expect(t.adapter.requests.first.headers['Authorization'], 'Bearer idp');
+    expect(t.adapter.requests.last.headers['Authorization'], 'Bearer sessao',
+        reason: 'sem o extra, vale o token da sessão como antes');
+  });
 }
