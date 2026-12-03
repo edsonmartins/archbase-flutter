@@ -24,7 +24,7 @@ Future<AppServices> bootstrap() async {
       appName: 'Archbase Demo',
       appVersion: '0.1.0',
       currentEnv: ArchbaseEnv.dev,
-      environments: {ArchbaseEnv.dev: 'http://mock.archbase/api/v1'},
+      environments: {ArchbaseEnv.dev: 'http://mock.archbase'},
       tenantId: 'demo',
     ),
   );

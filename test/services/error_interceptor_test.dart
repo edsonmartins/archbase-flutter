@@ -5,6 +5,8 @@ import 'package:archbase_flutter/archbase_flutter.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../helpers/scripted_adapter.dart';
+
 /// Adapter falso que devolve uma resposta com status arbitrário.
 class _FakeAdapter implements HttpClientAdapter {
   _FakeAdapter({required this.status, this.body = ''});
@@ -116,6 +118,86 @@ void main() {
       final api = await captureError(dio);
       expect(api.statusCode, 404);
       expect(api.message.toLowerCase(), contains('não encontrado'));
+    });
+  });
+
+  group('contrato do archbase-error-handling e do login', () {
+    test('fieldErrors usa `property` e globalErrors vira ApiGlobalError',
+        () async {
+      final dio = buildDio(ScriptedAdapter((_) => const ScriptedResponse(400, {
+            'code': 'VALIDATION_FAILED',
+            'message': 'Dados inválidos',
+            'fieldErrors': [
+              {
+                'code': 'NotBlank',
+                'property': 'nome',
+                'message': 'obrigatório',
+                'rejectedValue': '',
+              },
+            ],
+            'globalErrors': [
+              {'code': 'PERIODO', 'message': 'Fim antes do início'},
+            ],
+          })));
+      final api = await captureError(dio);
+      expect(api.code, 'VALIDATION_FAILED');
+      expect(api.fieldErrors.single.field, 'nome');
+      expect(api.fieldErrors.single.code, 'NotBlank');
+      expect(api.fieldErrors.single.rejectedValue, '');
+      expect(api.globalErrors.single.code, 'PERIODO');
+      expect(api.globalErrors.single.message, 'Fim antes do início');
+    });
+
+    test('recusa do login {error, message}: código vem de `error`', () async {
+      final dio = buildDio(ScriptedAdapter((_) => const ScriptedResponse(400, {
+            'error': 'TENANT_SELECTION_REQUIRED',
+            'message': 'Escolha o tenant',
+          })));
+      final api = await captureError(dio);
+      expect(api.code, 'TENANT_SELECTION_REQUIRED');
+      expect(api.message, 'Escolha o tenant');
+    });
+
+    test('`error` em texto (corpo padrão do Spring) não vira código', () async {
+      final dio = buildDio(ScriptedAdapter(
+          (_) => const ScriptedResponse(400, {'error': 'Bad Request'})));
+      final api = await captureError(dio);
+      expect(api.code, isNull);
+      expect(api.message, 'Bad Request');
+    });
+
+    test('`error` código sem `message` usa `detail` como mensagem', () async {
+      final dio = buildDio(ScriptedAdapter((_) => const ScriptedResponse(
+          500, {'error': 'INTERNAL_ERROR', 'detail': 'Erro interno'})));
+      final api = await captureError(dio);
+      expect(api.code, 'INTERNAL_ERROR');
+      expect(api.message, 'Erro interno');
+    });
+
+    test('429 vira TooManyRequestsException com retryAfterSeconds do corpo',
+        () async {
+      final dio = buildDio(ScriptedAdapter((_) => const ScriptedResponse(
+            429,
+            {
+              'error': 'TOO_MANY_ATTEMPTS',
+              'message': 'Muitas tentativas',
+              'retryAfterSeconds': 840,
+            },
+            {'Retry-After': '840'},
+          )));
+      final api = await captureError(dio);
+      expect(api, isA<TooManyRequestsException>());
+      expect(api.code, 'TOO_MANY_ATTEMPTS');
+      expect((api as TooManyRequestsException).retryAfterSeconds, 840);
+      expect(api.retryAfter, const Duration(seconds: 840));
+    });
+
+    test('429 sem o campo no corpo lê o header Retry-After', () async {
+      final dio = buildDio(ScriptedAdapter((_) => const ScriptedResponse(
+          429, 'Muitas tentativas', {'Retry-After': '30'})));
+      final api = await captureError(dio) as TooManyRequestsException;
+      expect(api.retryAfterSeconds, 30);
+      expect(api.message, 'Muitas tentativas');
     });
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../core/exceptions/auth_exception.dart';
@@ -54,8 +55,22 @@ abstract class ArchbaseAuthService<U extends ArchbaseUser>
   /// Recebe o `refreshToken` salvo. Devolve o novo `ArchbaseTokenSet`.
   Future<ArchbaseTokenSet> performRefresh(String refreshToken);
 
-  /// (opcional) Chama o endpoint de logout no backend. Default: noop.
-  Future<void> performRemoteLogout() async {}
+  /// Encerra a sessão no backend. Chamado por [logout] antes de limpar os tokens locais; a falha
+  /// é ignorada (o logout local acontece de qualquer jeito).
+  ///
+  /// Padrão: `POST` em [ArchbaseConfig.logoutEndpoint] (`/api/v1/auth/logout`) com o
+  /// `Authorization` da sessão, o que no archbase-security revoga o access **e** o refresh token
+  /// — sem isso o refresh guardado num aparelho continuaria emitindo tokens. A chamada sai com
+  /// `extra['__noAuthRetry'] = true`: um 401 aqui não dispara refresh nem logout de novo.
+  ///
+  /// Até a 0.8.x o padrão não fazia nada. Para manter aquele comportamento (backend sem logout),
+  /// sobrescreva com corpo vazio.
+  Future<void> performRemoteLogout() async {
+    await apiClient.raw.post<dynamic>(
+      apiClient.config.logoutEndpoint,
+      options: Options(extra: const {'__noAuthRetry': true}),
+    );
+  }
 
   // ---- Lifecycle ---------------------------------------------------------
 

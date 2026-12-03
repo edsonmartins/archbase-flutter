@@ -6,7 +6,8 @@ import 'package:archbase_flutter/archbase_flutter.dart';
 ///
 /// Substitua `performLogin` e `performRefresh` pelas chamadas reais à
 /// sua API. O resto (persistência de token, refresh coordenado, header
-/// `Bearer` no Dio) já está pronto.
+/// `Bearer` no Dio) já está pronto. Contra o archbase-security, use direto o
+/// [ArchbaseSecurityAuthService].
 class FakeAuthService extends ArchbaseAuthService<SimpleArchbaseUser> {
   FakeAuthService({
     required super.apiClient,
@@ -48,4 +49,8 @@ class FakeAuthService extends ArchbaseAuthService<SimpleArchbaseUser> {
       expiresAt: DateTime.now().add(const Duration(hours: 8)),
     );
   }
+
+  /// Sem backend: o padrão chamaria `POST /api/v1/auth/logout`.
+  @override
+  Future<void> performRemoteLogout() async {}
 }

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.0 — contrato do archbase-security 4.x
+
+### Corrigido
+- **Erros do archbase-error-handling.** `ApiFieldError` lia `field`/`propertyPath`, mas o backend manda `property`: o nome do campo chegava vazio. Agora lê `property` primeiro (e `rejectedValue`); `globalErrors` vira `ApiException.globalErrors`/`ApiResponse.globalErrors` (`ApiGlobalError`). O código passa a vir de `code` ou, nas recusas do login (`{error, message}`), de `error` — só quando tem forma de código (`TENANT_SELECTION_REQUIRED`), não o `"Bad Request"` do corpo padrão do Spring.
+- **429 tem exceção própria.** `TooManyRequestsException` (subclasse de `ApiException`) com `retryAfterSeconds`, lido do corpo ou do header `Retry-After`; `ApiResponse.retryAfterSeconds` e `orThrow()` acompanham.
+- **`expires_in` do backend.** `ArchbaseTokenSet.fromJson` lia só `expiresIn`/`expiresAt` e a validade se perdia. O archbase-security manda `expires_in` como **instante absoluto em epoch-milissegundos**; o número agora é interpretado pela magnitude: `>= 10^11` epoch-ms, `>= 10^9` epoch-s, menor é duração em segundos (OAuth 2.0). `expires_at` também é aceito.
+- **Rotas padrão de `ArchbaseConfig`.** `refreshEndpoint` apontava para `/auth/refresh`, que não existe. Os padrões passam a ser os do backend: `/api/v1/auth/login`, `/api/v1/auth/refresh-token` (corpo `{token}`), `/api/v1/auth/logout`. `publicPaths` troca `/auth/forgot` (inexistente) pelas rotas anônimas reais — `ArchbaseConfig.archbaseSecurityPublicPaths`: login, authenticate, mfa/verify, refresh-token, tenants, sendResetPasswordEmail, resetPassword, register, oidc/exchange. O logout fica fora: precisa do `Authorization`.
+- **Repetição depois do refresh pelo adapter atual.** O `ArchbaseApiClient` passava ao interceptor o adapter do momento do init; trocar `raw.httpClientAdapter` depois (pinning, mock, teste) fazia a repetição sair por outro transporte.
+
+### Alterado
+- **`ArchbaseAuthService.performRemoteLogout` chama o backend.** O padrão era não fazer nada, e o refresh token continuava válido no servidor depois do logout. Agora faz `POST` em `logoutEndpoint` com o `Authorization` da sessão e `extra['__noAuthRetry'] = true`; a falha continua ignorada. Quem não tem esse endpoint sobrescreve com corpo vazio.
+- **Rotas e `publicPaths` padrão mudaram** (item acima). App com outras rotas passa as suas em `ArchbaseConfig`.
+- `AccountLockedException` aceita `message` e expõe `retryAfter`.
+
+### Adicionado
+- **`ArchbaseSecurityAuthService<U>`** — `ArchbaseAuthService` pronto para o archbase-security: login (`username` ou `email`, `tenantId`, `context`), refresh com `{token}` e logout padrão. Recusas tipadas: 401 → `InvalidCredentialsException`, 429 → `AccountLockedException`, `CREDENTIALS_EXPIRED` → `CredentialsExpiredException` (nova).
+- O demo usa o `ArchbaseSecurityAuthService`, e o mock responde nas rotas e no formato do backend real.
+
 ## 0.8.3 — falta de permissão não desloga, e o tenant segue o token
 
 ### Corrigido

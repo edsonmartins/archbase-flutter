@@ -15,7 +15,7 @@ class VisitasRepository {
     String? query,
   }) async {
     final response = await _api.getPaged<Visita>(
-      '/visitas',
+      '/api/v1/visitas',
       Visita.fromJson,
       queryParameters: {
         'page': page,
@@ -28,7 +28,7 @@ class VisitasRepository {
 
   Future<Visita> create(Map<String, dynamic> payload) async {
     final response = await _api.postJson<Visita>(
-      '/visitas',
+      '/api/v1/visitas',
       payload,
       Visita.fromJson,
     );
@@ -37,7 +37,7 @@ class VisitasRepository {
 
   Future<Visita> update(String id, Map<String, dynamic> payload) async {
     final response = await _api.putJson<Visita>(
-      '/visitas/$id',
+      '/api/v1/visitas/$id',
       payload,
       Visita.fromJson,
     );
@@ -45,7 +45,7 @@ class VisitasRepository {
   }
 
   Future<void> delete(String id) async {
-    final response = await _api.delete('/visitas/$id');
+    final response = await _api.delete('/api/v1/visitas/$id');
     response.orThrow();
   }
 }

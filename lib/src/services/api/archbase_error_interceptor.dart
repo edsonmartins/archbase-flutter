@@ -26,20 +26,30 @@ class ArchbaseErrorInterceptor extends Interceptor {
     String message;
     String? code;
     String? path;
+    int? retryAfter;
     List<ApiFieldError> fields = const [];
+    List<ApiGlobalError> globals = const [];
 
     if (data is Map) {
-      // Envelope aninhado {"error": {"code", "message", ...}} (BFFs/Archbase)
-      // ou campos na raiz {"message", "code", ...} (Spring padrão).
+      // Envelope aninhado {"error": {"code", "message", ...}} (BFFs) ou campos na raiz:
+      // {"code", "message", "fieldErrors", "globalErrors"} (archbase-error-handling) e
+      // {"error", "message"} (recusas do login do archbase-security, ex.: TOO_MANY_ATTEMPTS).
       final nested = data['error'] is Map ? data['error'] as Map : null;
       final root = nested ?? data;
+      // `error` na raiz é código quando tem forma de código (TENANT_SELECTION_REQUIRED); o
+      // "Bad Request" do corpo padrão do Spring e o "Credenciais inválidas" do login-flexible
+      // são texto e servem só de mensagem.
+      final rootError = nested == null ? data['error']?.toString() : null;
+      final errorIsCode = rootError != null && _codeShape.hasMatch(rootError);
       message = (root['message'] ??
-              (nested == null ? data['error'] : null) ??
+              (errorIsCode ? null : rootError) ??
               root['detail'] ??
               _defaultFor(status, err.type))
           .toString();
-      code = root['code']?.toString();
+      code = root['code']?.toString() ?? (errorIsCode ? rootError : null);
       path = (root['path'] ?? data['path'])?.toString();
+      retryAfter =
+          _asInt(root['retryAfterSeconds'] ?? data['retryAfterSeconds']);
       final rawErrors = root['errors'] ??
           root['fieldErrors'] ??
           root['subErrors'] ??
@@ -52,10 +62,30 @@ class ArchbaseErrorInterceptor extends Interceptor {
             .map((e) => ApiFieldError.fromJson(e.cast<String, dynamic>()))
             .toList();
       }
+      final rawGlobals = root['globalErrors'] ?? data['globalErrors'];
+      if (rawGlobals is List) {
+        globals = rawGlobals
+            .whereType<Map>()
+            .map((e) => ApiGlobalError.fromJson(e.cast<String, dynamic>()))
+            .toList();
+      }
     } else if (data is String && data.isNotEmpty) {
       message = data;
     } else {
       message = _defaultFor(status, err.type);
+    }
+
+    if (status == 429) {
+      return TooManyRequestsException(
+        message: message,
+        retryAfterSeconds:
+            retryAfter ?? _asInt(err.response?.headers.value('retry-after')),
+        code: code,
+        path: path,
+        responseData: data,
+        cause: err,
+        stackTrace: err.stackTrace,
+      );
     }
 
     return ApiException(
@@ -64,10 +94,20 @@ class ArchbaseErrorInterceptor extends Interceptor {
       code: code,
       path: path,
       fieldErrors: fields,
+      globalErrors: globals,
       responseData: data,
       cause: err,
       stackTrace: err.stackTrace,
     );
+  }
+
+  static final RegExp _codeShape = RegExp(r'^[A-Z][A-Z0-9_]*$');
+
+  /// `Retry-After` em segundos; a forma HTTP-date não é usada pelo archbase-security e vira `null`.
+  static int? _asInt(Object? value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim());
+    return null;
   }
 
   String _defaultFor(int? status, DioExceptionType type) {

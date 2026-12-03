@@ -15,9 +15,9 @@ import 'mock_database.dart';
 /// ```
 ///
 /// Endpoints implementados:
-/// - POST /auth/login            → token + user
-/// - POST /auth/refresh          → novo token
-/// - POST /auth/logout           → 200
+/// - POST /api/v1/auth/login           → AuthenticationResponse do archbase-security
+/// - POST /api/v1/auth/refresh-token   → par novo (`{token}` no corpo)
+/// - POST /api/v1/auth/logout          → 200
 /// - GET  /visitas?page=0&size=10&query=...
 /// - GET  /visitas/{id}
 /// - POST /visitas               (cria)
@@ -55,8 +55,8 @@ class MockApiAdapter implements HttpClientAdapter {
       body = (options.data as Map).cast<String, dynamic>();
     } else if (options.data is String && (options.data as String).isNotEmpty) {
       try {
-        body = (jsonDecode(options.data as String) as Map)
-            .cast<String, dynamic>();
+        body =
+            (jsonDecode(options.data as String) as Map).cast<String, dynamic>();
       } catch (_) {}
     }
 
@@ -70,33 +70,32 @@ class MockApiAdapter implements HttpClientAdapter {
     RequestOptions options,
   ) async {
     // ---- Auth -----------------------------------------------------------
-    if (method == 'POST' && path.endsWith('/auth/login')) {
-      final username = body?['username']?.toString() ?? '';
+    // Mesma forma do archbase-security 4.x: snake_case e `expires_in` como instante absoluto
+    // em epoch-ms (não duração em segundos).
+    if (method == 'POST' && path.endsWith('/api/v1/auth/login')) {
+      final email = body?['email']?.toString() ?? '';
       final password = body?['password']?.toString() ?? '';
       if (password.length < 4) {
-        return _json(401, {'message': 'Credenciais inválidas'});
+        return _text(401, 'Credenciais inválidas');
       }
       return _json(200, {
-        'accessToken': 'demo-access-${DateTime.now().millisecondsSinceEpoch}',
-        'refreshToken': 'demo-refresh',
-        'expiresIn': 3600,
+        ..._tokens(),
         'user': {
           'id': 'u-1',
-          'displayName': username.split('@').first,
-          'email': username,
+          'name': email.split('@').first,
+          'email': email,
           'roles': ['PROMOTOR'],
         },
       });
     }
-    if (method == 'POST' && path.endsWith('/auth/refresh')) {
-      return _json(200, {
-        'accessToken': 'demo-access-${DateTime.now().millisecondsSinceEpoch}',
-        'refreshToken': 'demo-refresh',
-        'expiresIn': 3600,
-      });
+    if (method == 'POST' && path.endsWith('/api/v1/auth/refresh-token')) {
+      if (body?['token'] != 'demo-refresh') {
+        return _text(401, 'Token de refresh inválido');
+      }
+      return _json(200, _tokens());
     }
-    if (method == 'POST' && path.endsWith('/auth/logout')) {
-      return _json(200, {'ok': true});
+    if (method == 'POST' && path.endsWith('/api/v1/auth/logout')) {
+      return ResponseBody.fromString('', 200);
     }
 
     // ---- Visitas --------------------------------------------------------
@@ -138,7 +137,7 @@ class MockApiAdapter implements HttpClientAdapter {
         status: _statusFromBody(body),
         dataAgendada:
             DateTime.tryParse(body['dataAgendada']?.toString() ?? '') ??
-            DateTime.now(),
+                DateTime.now(),
         observacao: body['observacao']?.toString(),
         fotoBase64: body['fotoBase64']?.toString(),
       );
@@ -157,11 +156,10 @@ class MockApiAdapter implements HttpClientAdapter {
         dataAgendada: body == null
             ? existing.dataAgendada
             : DateTime.tryParse(body['dataAgendada']?.toString() ?? '') ??
-                  existing.dataAgendada,
+                existing.dataAgendada,
         observacao: body?['observacao']?.toString() ?? existing.observacao,
         fotoBase64: body?['fotoBase64']?.toString() ?? existing.fotoBase64,
-        dataConclusao:
-            (_statusFromBody(body, fallback: existing.status) ==
+        dataConclusao: (_statusFromBody(body, fallback: existing.status) ==
                 VisitaStatus.concluida)
             ? DateTime.now()
             : existing.dataConclusao,
@@ -216,6 +214,25 @@ class MockApiAdapter implements HttpClientAdapter {
       },
     );
   }
+
+  /// O archbase-security responde algumas recusas de login com texto puro.
+  ResponseBody _text(int status, String body) {
+    return ResponseBody.fromString(
+      body,
+      status,
+      headers: {
+        Headers.contentTypeHeader: ['text/plain; charset=utf-8'],
+      },
+    );
+  }
+
+  Map<String, dynamic> _tokens() => {
+        'access_token': 'demo-access-${DateTime.now().millisecondsSinceEpoch}',
+        'refresh_token': 'demo-refresh',
+        'token_type': 'BEARER',
+        'expires_in':
+            DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+      };
 
   @override
   void close({bool force = false}) {}
