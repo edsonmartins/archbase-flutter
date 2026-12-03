@@ -113,7 +113,8 @@ void main() {
       }
     });
 
-    test('403 sem código: refresh funciona, retry volta 403 → propaga sem logout',
+    test(
+        '403 sem código: refresh funciona, retry volta 403 → propaga sem logout',
         () async {
       await storage.writeSecure(ArchbaseStorageKeys.accessToken, 'token');
       final t = build((_) => (403, {'status': 403, 'error': 'Forbidden'}));
@@ -190,8 +191,8 @@ void main() {
     });
 
     test('header explícito na requisição prevalece', () async {
-      await storage.writeSecure(ArchbaseStorageKeys.accessToken,
-          _jwt({'tenantId': 'filial-sp'}));
+      await storage.writeSecure(
+          ArchbaseStorageKeys.accessToken, _jwt({'tenantId': 'filial-sp'}));
       final t = build((_) => (200, {}), tenantId: 'archbase');
 
       await t.dio.get('/api/v1/pedidos',
@@ -219,5 +220,23 @@ void main() {
 
       expect(t.adapter.requests.last.headers['X-TENANT-ID'], 'filial-rj');
     });
+  });
+
+  test('extra __keepAuthorization preserva o Authorization da requisição',
+      () async {
+    await storage.writeSecure(ArchbaseStorageKeys.accessToken, 'sessao');
+    final t = build((_) => (200, {}));
+
+    await t.dio.post('/api/v1/auth/oidc/logout',
+        options: Options(
+          headers: {'Authorization': 'Bearer idp'},
+          extra: {ArchbaseAuthInterceptor.keepAuthorizationExtra: true},
+        ));
+    await t.dio.get('/api/v1/pedidos',
+        options: Options(headers: {'Authorization': 'Bearer outro'}));
+
+    expect(t.adapter.requests.first.headers['Authorization'], 'Bearer idp');
+    expect(t.adapter.requests.last.headers['Authorization'], 'Bearer sessao',
+        reason: 'sem o extra, vale o token da sessão como antes');
   });
 }

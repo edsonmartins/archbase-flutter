@@ -27,6 +27,8 @@ export 'src/services/api/archbase_auth_interceptor.dart';
 export 'src/services/api/archbase_logging_interceptor.dart';
 export 'src/services/api/archbase_error_interceptor.dart';
 export 'src/services/auth/archbase_auth_service.dart';
+export 'src/services/auth/archbase_security_auth_service.dart';
+export 'src/services/auth/archbase_oidc_auth_service.dart';
 export 'src/services/auth/archbase_user.dart';
 export 'src/services/auth/archbase_token_holder.dart';
 export 'src/services/cache/archbase_cache_service.dart';

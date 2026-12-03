@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../core/exceptions/auth_exception.dart';
@@ -54,8 +55,22 @@ abstract class ArchbaseAuthService<U extends ArchbaseUser>
   /// Recebe o `refreshToken` salvo. Devolve o novo `ArchbaseTokenSet`.
   Future<ArchbaseTokenSet> performRefresh(String refreshToken);
 
-  /// (opcional) Chama o endpoint de logout no backend. Default: noop.
-  Future<void> performRemoteLogout() async {}
+  /// Encerra a sessão no backend. Chamado por [logout] antes de limpar os tokens locais; a falha
+  /// é ignorada (o logout local acontece de qualquer jeito).
+  ///
+  /// Padrão: `POST` em [ArchbaseConfig.logoutEndpoint] (`/api/v1/auth/logout`) com o
+  /// `Authorization` da sessão, o que no archbase-security revoga o access **e** o refresh token
+  /// — sem isso o refresh guardado num aparelho continuaria emitindo tokens. A chamada sai com
+  /// `extra['__noAuthRetry'] = true`: um 401 aqui não dispara refresh nem logout de novo.
+  ///
+  /// Até a 0.8.x o padrão não fazia nada. Para manter aquele comportamento (backend sem logout),
+  /// sobrescreva com corpo vazio.
+  Future<void> performRemoteLogout() async {
+    await apiClient.raw.post<dynamic>(
+      apiClient.config.logoutEndpoint,
+      options: Options(extra: const {'__noAuthRetry': true}),
+    );
+  }
 
   // ---- Lifecycle ---------------------------------------------------------
 
@@ -84,6 +99,13 @@ abstract class ArchbaseAuthService<U extends ArchbaseUser>
 
   Future<U> login(Map<String, dynamic> credentials) async {
     final result = await performLogin(credentials);
+    return establishSession(result);
+  }
+
+  /// Persiste tokens e usuário e marca a sessão como aberta. É o fim de [login]; subclasses que
+  /// completam o login em mais de um passo (ex.: MFA) chamam daqui.
+  @protected
+  Future<U> establishSession(ArchbaseLoginResult<U> result) async {
     await tokens.save(result.tokens);
     await tokens.saveUserJson(result.user.toJson());
     currentUser.value = result.user;
@@ -122,13 +144,23 @@ abstract class ArchbaseAuthService<U extends ArchbaseUser>
   // ---- Refresh -----------------------------------------------------------
 
   Future<String> _refreshFlow() async {
+    final newTokens = await refreshSession();
+    await tokens.save(newTokens);
+    return newTokens.accessToken;
+  }
+
+  /// Obtém um par novo quando o backend recusa o access token (401). Chamado pelo
+  /// interceptor, uma vez por rajada de 401; a falha (qualquer exceção) derruba a sessão local.
+  ///
+  /// Padrão: lê o refresh token guardado e chama [performRefresh]. Sessões sem refresh token
+  /// (ex.: troca de token de IdP) sobrescrevem.
+  @protected
+  Future<ArchbaseTokenSet> refreshSession() async {
     final refresh = await tokens.readRefreshToken();
     if (refresh == null || refresh.isEmpty) {
       throw RefreshFailedException('Sem refresh token armazenado');
     }
-    final newTokens = await performRefresh(refresh);
-    await tokens.save(newTokens);
-    return newTokens.accessToken;
+    return performRefresh(refresh);
   }
 
   // ---- Helpers para o app ------------------------------------------------

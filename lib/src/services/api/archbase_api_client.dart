@@ -81,7 +81,9 @@ class ArchbaseApiClient extends ArchbaseService {
         storage: storage,
         publicPaths: cfg.publicPaths,
         tenantId: cfg.tenantId,
-        retryAdapter: dio.httpClientAdapter,
+        // Lido na hora da repetição: o app (ou um teste) pode trocar `raw.httpClientAdapter`
+        // depois do init, e a repetição tem de sair pelo mesmo transporte da chamada original.
+        retryAdapter: _CurrentAdapter(() => dio.httpClientAdapter),
         authorizationScheme: cfg.authorizationScheme,
         deviceIdProvider: _deviceIdProvider ??
             () async => storage.read(ArchbaseStorageKeys.deviceId),
@@ -284,8 +286,11 @@ class ArchbaseApiClient extends ArchbaseService {
         api.message,
         statusCode: api.statusCode,
         fieldErrors: api.fieldErrors,
+        globalErrors: api.globalErrors,
         code: api.code,
         errorData: api.responseData,
+        retryAfterSeconds:
+            api is TooManyRequestsException ? api.retryAfterSeconds : null,
       );
     } catch (e, st) {
       _reportUnexpected(e, st);
@@ -311,6 +316,25 @@ class ArchbaseApiClient extends ArchbaseService {
     }
     return {'value': data};
   }
+}
+
+/// Repassa ao adapter atual do Dio, lido a cada requisição.
+class _CurrentAdapter implements HttpClientAdapter {
+  _CurrentAdapter(this._current);
+
+  final HttpClientAdapter Function() _current;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) =>
+      _current().fetch(options, requestStream, cancelFuture);
+
+  // O adapter pertence ao Dio do cliente: fechar a repetição não pode fechá-lo.
+  @override
+  void close({bool force = false}) {}
 }
 
 /// Arquivo a ser enviado em um upload multipart.

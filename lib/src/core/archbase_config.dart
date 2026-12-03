@@ -17,10 +17,10 @@ class ArchbaseConfig {
     this.uploadTimeout = const Duration(minutes: 10),
     this.defaultHeaders = const {},
     this.acceptSelfSignedCerts = false,
-    this.loginEndpoint = '/auth/login',
-    this.refreshEndpoint = '/auth/refresh',
-    this.logoutEndpoint = '/auth/logout',
-    this.publicPaths = const ['/auth/login', '/auth/refresh', '/auth/forgot'],
+    this.loginEndpoint = '/api/v1/auth/login',
+    this.refreshEndpoint = '/api/v1/auth/refresh-token',
+    this.logoutEndpoint = '/api/v1/auth/logout',
+    this.publicPaths = archbaseSecurityPublicPaths,
     this.authorizationScheme = 'Bearer',
     this.cacheTtl = const Duration(minutes: 30),
     this.maxImageSizeBytes = 5 * 1024 * 1024,
@@ -53,12 +53,34 @@ class ArchbaseConfig {
   /// Se verdadeiro, aceita certificados auto-assinados (use só em dev/homolog).
   final bool acceptSelfSignedCerts;
 
+  /// Rotas de autenticação, somadas ao [baseUrl] pelo Dio (concatenação simples). Os padrões são
+  /// os do archbase-security (`/api/v1/auth/...`); se o servidor tem context path, ele vai no
+  /// [baseUrl], não aqui.
+  ///
+  /// - [loginEndpoint]: `POST` com `{email, password, tenantId?}`;
+  /// - [refreshEndpoint]: `POST` com `{token: <refresh token>}`;
+  /// - [logoutEndpoint]: `POST` com o `Authorization` da sessão; revoga access e refresh.
   final String loginEndpoint;
   final String refreshEndpoint;
   final String logoutEndpoint;
 
-  /// Endpoints que não exigem token (não passam pelo refresh interceptor).
+  /// Trechos de caminho que não levam token nem disparam refresh em 401 (comparação por
+  /// `contains`). O padrão é [archbaseSecurityPublicPaths].
   final List<String> publicPaths;
+
+  /// Rotas anônimas do archbase-security 4.x. O logout (`/api/v1/auth/logout`) fica de fora de
+  /// propósito: ele precisa do `Authorization` para saber qual sessão revogar.
+  static const List<String> archbaseSecurityPublicPaths = [
+    '/api/v1/auth/login', // cobre também /login-flexible e /login-social
+    '/api/v1/auth/authenticate',
+    '/api/v1/auth/mfa/verify',
+    '/api/v1/auth/refresh-token',
+    '/api/v1/auth/tenants',
+    '/api/v1/auth/sendResetPasswordEmail',
+    '/api/v1/auth/resetPassword',
+    '/api/v1/auth/register',
+    '/api/v1/auth/oidc/exchange',
+  ];
 
   /// Esquema do header `Authorization`. `'Bearer'` (padrão) envia
   /// `Bearer <token>`; string vazia envia o token puro, formato que o

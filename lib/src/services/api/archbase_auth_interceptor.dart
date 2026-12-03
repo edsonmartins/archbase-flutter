@@ -67,6 +67,9 @@ class ArchbaseAuthInterceptor extends Interceptor {
     'TENANT_REQUIRED',
   };
 
+  /// Chave de `extra` que preserva o `Authorization` posto na própria requisição.
+  static const String keepAuthorizationExtra = '__keepAuthorization';
+
   static const String _tenantHeader = 'X-TENANT-ID';
   static const String _tenantAutoExtra = '__tenantAuto';
 
@@ -85,7 +88,11 @@ class ArchbaseAuthInterceptor extends Interceptor {
     String? token;
     if (!_isPublic(options.path)) {
       token = await storage.readSecure(ArchbaseStorageKeys.accessToken);
-      if (token != null && token.isNotEmpty) {
+      // `extra['__keepAuthorization'] = true`: a requisição já traz a credencial que quer usar
+      // (ex.: o token do IdP no logout OIDC) e ela não é trocada pela da sessão.
+      final keep = options.extra[keepAuthorizationExtra] == true &&
+          options.headers.containsKey('Authorization');
+      if (!keep && token != null && token.isNotEmpty) {
         options.headers['Authorization'] = _authorization(token);
       }
     }

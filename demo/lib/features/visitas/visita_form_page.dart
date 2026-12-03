@@ -60,7 +60,7 @@ class _VisitaFormPageState extends State<VisitaFormPage> {
         if (!ArchbaseBootstrap.connectivity.isConnected.value) {
           await ArchbaseBootstrap.syncQueue.enqueue(
             method: SyncMethod.post,
-            path: '/visitas',
+            path: '/api/v1/visitas',
             payload: payload,
             tag: 'visita',
           );

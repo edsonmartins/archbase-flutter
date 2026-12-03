@@ -62,10 +62,11 @@ Future<void> main() async {
     ),
   );
 
-  // Plug do AuthService customizado:
-  final auth = MeuAuthService(
+  // Contra o archbase-security, o serviço pronto (ou o seu, estendendo ArchbaseAuthService):
+  final auth = ArchbaseSecurityAuthService<SimpleArchbaseUser>(
     apiClient: ArchbaseBootstrap.api,
     tokens: ArchbaseTokenHolder(ArchbaseBootstrap.storage),
+    userFromJson: SimpleArchbaseUser.fromJson,
   );
   await auth.init();
   ArchbaseBootstrap.setAuthService(auth);
@@ -87,7 +88,7 @@ Após o `init`, ficam disponíveis (sem container DI):
 
 ### `core/`
 - `ArchbaseConfig`, `ArchbaseEnv`, `ArchbaseStorageKeys`
-- Exceções: `ArchbaseException`, `ApiException` (com `fieldErrors`), `AuthException`
+- Exceções: `ArchbaseException`, `ApiException` (com `code`, `fieldErrors` e `globalErrors` do archbase-error-handling), `TooManyRequestsException` (429, `retryAfterSeconds`), `AuthException` e subclasses
 - Bases de state: `ArchbaseService` (substitui `init/dispose`), `ArchbaseController<TState>` (com `guard()` que cuida de loading/erro)
 
 ### `models/`
@@ -99,7 +100,7 @@ Após o `init`, ficam disponíveis (sem container DI):
 
 ### `services/`
 - **api** — `ArchbaseApiClient` com `getJson`, `getList`, `getPaged`, `postJson`, `putJson`, `delete`, `upload`. Interceptors de auth (Bearer, `X-TENANT-ID` do claim `tenantId` do token, refresh coordenado em 401; 403 de permissão propaga sem deslogar), logging conciso, normalização de erros
-- **auth** — `ArchbaseAuthService<U extends ArchbaseUser>` abstrata (você implementa `performLogin` e `performRefresh` — o resto está pronto). `SimpleArchbaseUser` para casos simples. `ArchbaseTokenHolder` para persistência segura
+- **auth** — `ArchbaseAuthService<U extends ArchbaseUser>` abstrata (você implementa `performLogin` e `performRefresh` — o resto está pronto). `ArchbaseSecurityAuthService` e `ArchbaseOidcAuthService` já implementados para o archbase-security (ver [Autenticação com o archbase-security](#autenticação-com-o-archbase-security)). `SimpleArchbaseUser` para casos simples. `ArchbaseTokenHolder` para persistência segura
 - **cache** — `ArchbaseCacheService` com TTL, purge automática
 - **connectivity** — `ArchbaseConnectivityService` com `isConnected`, tipo de conexão, streams `onConnected/onDisconnected`
 - **offline** — `ArchbaseOfflineSyncQueue` com retry, backoff, auto-sync por timer e ao reconectar
@@ -150,6 +151,115 @@ Após o `init`, ficam disponíveis (sem container DI):
 - `ArchbaseForm` + `ArchbaseFormController` — agrega valores e erros sem amarrar a state mgmt externo
 - `ArchbaseFormTextField` — TextFormField integrado ao controller via `name:`
 - Campos especializados: `ArchbaseFormCpfField`, `CnpjField`, `CnhField`, `PlateField`, `PhoneBrField`, `EmailField`, `CepField`, `BirthDateField`
+
+## Autenticação com o archbase-security
+
+`ArchbaseSecurityAuthService<U>` fala com o backend 4.x sem código no app. As rotas vêm de
+`ArchbaseConfig` (`loginEndpoint`, `refreshEndpoint`, `logoutEndpoint`, padrão `/api/v1/auth/...`)
+e de `ArchbaseSecurityRoutes`; elas são somadas ao `baseUrl`, então o context path do servidor,
+se houver, vai no `baseUrl`.
+
+| Método | Backend | Falha |
+|---|---|---|
+| `login({email ou username, password, tenantId?, context?})` | `POST /api/v1/auth/login` | 401 `InvalidCredentialsException`, 429 `AccountLockedException` (`retryAfter`), `CREDENTIALS_EXPIRED` `CredentialsExpiredException`, `MfaRequiredException`, `TenantSelectionRequiredException` |
+| `verifyMfa(code)` / `cancelMfa()` | `POST /api/v1/auth/mfa/verify` `{challengeToken, code}` | 401 `InvalidCredentialsException` (o desafio continua em `pendingMfa`) |
+| `fetchTenants(email)` | `GET /api/v1/auth/tenants?email=` | 429 `AccountLockedException` |
+| refresh (automático, no 401) | `POST /api/v1/auth/refresh-token` `{token}` | sessão local derrubada |
+| `logout()` | `POST /api/v1/auth/logout` (revoga access e refresh) | ignorada; a sessão local cai |
+| `changePassword(currentPassword:, newPassword:, confirmationPassword:)` | `PATCH /api/v1/user` | `ApiException` com a mensagem do 400 |
+| `sendResetPasswordEmail(email)` | `POST /api/v1/auth/sendResetPasswordEmail/{email}` | `ApiException` |
+| `resetPassword(email:, code:, newPassword:)` | `POST /api/v1/auth/resetPassword` | `ApiException`, 429 `TooManyRequestsException` |
+
+```dart
+try {
+  await auth.login({'email': email, 'password': senha, 'tenantId': tenantEscolhido});
+} on MfaRequiredException {
+  final codigo = await pedirCodigo();             // TOTP ou código de recuperação
+  await auth.verifyMfa(codigo);                   // abre a sessão
+} on TenantSelectionRequiredException catch (e) {
+  final tenant = await escolher(e.options);       // ArchbaseTenantOption: tenantId, nome, label
+  await auth.login({'email': email, 'password': senha, 'tenantId': tenant.tenantId});
+} on AccountLockedException catch (e) {
+  mostrar('Tente de novo em ${e.retryAfter.inMinutes} min');
+}
+```
+
+O `expires_in` do backend é um **instante em epoch-milissegundos**, não a duração em segundos do
+OAuth; `ArchbaseTokenSet.fromJson` distingue pela magnitude (`>= 10^11` ms, `>= 10^9` s, menor é
+duração).
+
+### IdP externo (archbase-security-oidc)
+
+Com `archbase.security.oidc.exchange.enabled=true` no backend, `ArchbaseOidcAuthService<U>` troca o
+access token do IdP (`POST /api/v1/auth/oidc/exchange`) por uma sessão local curta **sem refresh
+token**. No 401, o interceptor renova pedindo um token novo ao IdP e trocando de novo. A biblioteca
+não traz cliente OIDC: o app implementa `ArchbaseIdpTokenProvider` — por exemplo, com
+[`flutter_appauth`](https://pub.dev/packages/flutter_appauth) (Authorization Code + PKCE):
+
+```dart
+class AppAuthIdp implements ArchbaseIdpTokenProvider {
+  final _appAuth = const FlutterAppAuth();
+  String? _refreshToken;
+  ArchbaseIdpTokens? _atual;
+
+  @override
+  Future<ArchbaseIdpTokens> signIn() async {
+    final r = await _appAuth.authorizeAndExchangeCode(AuthorizationTokenRequest(
+      clientId, redirectUrl,
+      issuer: 'https://idp.exemplo.com/realms/x',
+      scopes: ['openid', 'profile', 'email', 'offline_access'],
+    ));
+    return _guardar(r);
+  }
+
+  @override
+  Future<ArchbaseIdpTokens?> refresh() async {
+    final atual = _atual;
+    if (atual != null &&
+        (atual.expiresAt?.isAfter(DateTime.now().add(const Duration(seconds: 30))) ?? false)) {
+      return atual;
+    }
+    if (_refreshToken == null) return null;   // sem renovação: o app volta ao login
+    final r = await _appAuth.token(TokenRequest(clientId, redirectUrl,
+        issuer: 'https://idp.exemplo.com/realms/x', refreshToken: _refreshToken));
+    return _guardar(r);
+  }
+
+  ArchbaseIdpTokens _guardar(TokenResponse r) {
+    _refreshToken = r.refreshToken ?? _refreshToken;
+    return _atual = ArchbaseIdpTokens(
+      accessToken: r.accessToken!,
+      idToken: r.idToken,
+      expiresAt: r.accessTokenExpirationDateTime,
+    );
+  }
+}
+
+final auth = ArchbaseOidcAuthService<SimpleArchbaseUser>(
+  apiClient: ArchbaseBootstrap.api,
+  tokens: ArchbaseTokenHolder(ArchbaseBootstrap.storage),
+  userFromJson: SimpleArchbaseUser.fromJson,
+  idp: AppAuthIdp(),
+);
+await auth.loginWithIdp();                         // ou login({'idpToken': token}) com token já obtido
+
+// Logout: revoga a sessão local e o token do IdP no backend; o fim da sessão no IdP é do app.
+final r = await auth.logoutWithIdp();
+if (r.endSessionEndpoint != null) {
+  await const FlutterAppAuth().endSession(EndSessionRequest(
+    idTokenHint: r.idToken,
+    postLogoutRedirectUrl: redirectUrl,
+    serviceConfiguration: AuthorizationServiceConfiguration(
+      authorizationEndpoint: '...', tokenEndpoint: '...',
+      endSessionEndpoint: r.endSessionEndpoint.toString(),
+    ),
+  ));
+}
+```
+
+Guarde o refresh token do IdP no armazenamento seguro se a sessão precisa sobreviver ao app
+fechar: depois de reabrir, a primeira renovação chama `refresh()` sem `signIn()` antes. O tenant
+sai do token do IdP; sem o claim lá, passe `loginWithIdp(tenantId: ...)`.
 
 ## Exemplo mínimo
 
