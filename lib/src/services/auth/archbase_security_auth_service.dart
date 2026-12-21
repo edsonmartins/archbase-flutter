@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../core/exceptions/api_exception.dart';
 import '../../core/exceptions/auth_exception.dart';
+import '../api/archbase_auth_interceptor.dart';
 import 'archbase_auth_service.dart';
 import 'archbase_token_holder.dart';
 import 'archbase_user.dart';
@@ -307,13 +308,9 @@ class ArchbaseSecurityAuthService<U extends ArchbaseUser>
         data: {'token': refreshToken},
         options: Options(extra: const {'__isRefresh': true}),
       );
-      final tokens = ArchbaseTokenSet.fromJson(asJsonMap(response.data));
-      if (tokens.accessToken.isEmpty) {
-        throw RefreshFailedException('Resposta de refresh sem access_token');
-      }
-      return tokens;
+      return refreshedTokensFrom(response);
     } on DioException catch (e) {
-      throw RefreshFailedException(apiErrorOf(e).message);
+      throw refreshErrorOf(e);
     }
   }
 
@@ -343,6 +340,31 @@ class ArchbaseSecurityAuthService<U extends ArchbaseUser>
     } on DioException catch (e) {
       throw authErrorOf(e);
     }
+  }
+
+  /// Tokens da resposta de uma renovação. Um 200 sem `access_token` (ex.: a página de um portal
+  /// de Wi-Fi) não é recusa do backend: lança [ApiException], e a sessão continua.
+  @protected
+  ArchbaseTokenSet refreshedTokensFrom(Response<dynamic> response) {
+    final set = ArchbaseTokenSet.fromJson(asJsonMap(response.data));
+    if (set.accessToken.isEmpty) {
+      throw ApiException(
+        message: 'Resposta de renovação sem access_token',
+        statusCode: response.statusCode,
+        responseData: response.data,
+      );
+    }
+    return set;
+  }
+
+  /// Traduz a falha de uma renovação: [RefreshFailedException] se o backend a negou (a sessão
+  /// cai), [ApiException] nos demais casos — rede, timeout, 429, 5xx (a sessão continua).
+  @protected
+  Exception refreshErrorOf(DioException error) {
+    final api = apiErrorOf(error);
+    return ArchbaseAuthInterceptor.isRefreshDenied(error)
+        ? RefreshFailedException(api.message)
+        : api;
   }
 
   /// Traduz a recusa de um endpoint de autenticação.

@@ -34,8 +34,11 @@ abstract class ArchbaseIdpTokenProvider {
   Future<ArchbaseIdpTokens> signIn();
 
   /// Access token do IdP válido **sem interação** — o guardado, se ainda vale, ou um renovado
-  /// com o refresh token do IdP. `null` quando não dá: a sessão do Archbase cai e o app pede
-  /// [signIn] de novo.
+  /// com o refresh token do IdP. `null` quando o IdP **recusa** (ex.: `invalid_grant`) ou não há
+  /// com o que renovar: a sessão do Archbase cai e o app pede [signIn] de novo.
+  ///
+  /// Se lançar, vale como falha passageira (IdP fora do ar, sem rede) e a sessão continua. O
+  /// cliente OIDC que lança também na recusa precisa ter esse caso convertido em `null`.
   Future<ArchbaseIdpTokens?> refresh();
 }
 
@@ -116,12 +119,8 @@ class ArchbaseOidcAuthService<U extends ArchbaseUser>
 
   @override
   Future<ArchbaseTokenSet> refreshSession() async {
-    final ArchbaseIdpTokens? fresh;
-    try {
-      fresh = await idp.refresh();
-    } catch (e) {
-      throw RefreshFailedException('O IdP não renovou o token: $e');
-    }
+    // O que [idp] lançar propaga: não é recusa, e a sessão continua.
+    final fresh = await idp.refresh();
     if (fresh == null) {
       throw RefreshFailedException('O IdP não renovou o token');
     }
@@ -129,18 +128,11 @@ class ArchbaseOidcAuthService<U extends ArchbaseUser>
         ArchbaseAuthInterceptor.tenantOfToken(await tokens.readAccessToken());
     try {
       final response = await _exchange(fresh, tenant, isRefresh: true);
-      final set = ArchbaseTokenSet.fromJson(
-        ArchbaseSecurityAuthService.asJsonMap(response.data),
-      );
-      if (set.accessToken.isEmpty) {
-        throw RefreshFailedException('Troca de token sem access_token');
-      }
+      final set = refreshedTokensFrom(response);
       _idpTokens = fresh;
       return set;
     } on DioException catch (e) {
-      throw RefreshFailedException(
-        ArchbaseSecurityAuthService.apiErrorOf(e).message,
-      );
+      throw refreshErrorOf(e);
     }
   }
 

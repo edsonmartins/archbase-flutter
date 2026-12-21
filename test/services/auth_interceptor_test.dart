@@ -137,7 +137,7 @@ void main() {
         ..interceptors.add(ArchbaseAuthInterceptor(
           storage: storage,
           publicPaths: const [],
-          refresh: () async => throw Exception('refresh recusado'),
+          refresh: () async => throw RefreshFailedException('refresh recusado'),
           onAuthFailure: () async => events.add('logout'),
         ));
 
@@ -158,6 +158,111 @@ void main() {
       expect(resp.statusCode, 200);
       expect(t.events, ['refresh']);
     });
+  });
+
+  group('refresh que falha com chamadas em paralelo', () {
+    /// Cinco chamadas juntas, todas 401. Devolve o status com que cada uma terminou.
+    Future<List<int?>> cincoJuntas(Dio dio) => Future.wait([
+          for (var i = 0; i < 5; i++)
+            dio.get<dynamic>('/api/v1/item/$i').then<int?>(
+                  (r) => r.statusCode,
+                  onError: (Object e) =>
+                      (e as DioException).response?.statusCode,
+                ),
+        ]).timeout(const Duration(seconds: 5));
+
+    setUp(() => storage.writeSecure(ArchbaseStorageKeys.accessToken, 'token'));
+
+    test('negado: todas terminam com o próprio 401, um refresh e um logout',
+        () async {
+      var refreshes = 0;
+      final t = build((_) => (401, null), refresh: () async {
+        refreshes++;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        throw RefreshFailedException();
+      });
+
+      expect(await cincoJuntas(t.dio), List.filled(5, 401));
+      expect(refreshes, 1);
+      expect(t.events, ['logout']);
+    });
+
+    test('rede caiu no refresh: todas terminam e a sessão continua', () async {
+      final t = build((_) => (401, null), refresh: () async {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        throw DioException.connectionError(
+            requestOptions: RequestOptions(), reason: 'sem rede');
+      });
+
+      expect(await cincoJuntas(t.dio), List.filled(5, 401));
+      expect(t.events, isEmpty);
+    });
+
+    test('callback que lança de forma síncrona não trava as seguintes',
+        () async {
+      var refreshes = 0;
+      final t = build((_) => (401, null), refresh: () {
+        refreshes++;
+        throw StateError('sem refresh');
+      });
+
+      expect(await cincoJuntas(t.dio), List.filled(5, 401));
+      final antes = refreshes;
+      expect(await cincoJuntas(t.dio), List.filled(5, 401));
+      expect(refreshes, greaterThan(antes), reason: 'tenta de novo depois');
+      expect(t.events, isEmpty);
+    });
+
+    test('refresh ok: um só, e todas repetem com o token novo', () async {
+      var refreshes = 0;
+      final t = build(
+          (o) => o.headers['Authorization'] == 'Bearer token-novo'
+              ? (200, {'ok': true})
+              : (401, null), refresh: () async {
+        refreshes++;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        return 'token-novo';
+      });
+
+      expect(await cincoJuntas(t.dio), List.filled(5, 200));
+      expect(refreshes, 1);
+      expect(t.events, isEmpty);
+    });
+  });
+
+  test('isRefreshDenied: só a recusa do servidor', () {
+    DioException http(int status) => DioException.badResponse(
+          statusCode: status,
+          requestOptions: RequestOptions(),
+          response:
+              Response(requestOptions: RequestOptions(), statusCode: status),
+        );
+    ApiException api(int? status) =>
+        ApiException(message: 'x', statusCode: status);
+
+    for (final e in <Object>[
+      RefreshFailedException(),
+      TokenExpiredException(),
+      http(400),
+      http(401),
+      http(403),
+      api(401),
+    ]) {
+      expect(ArchbaseAuthInterceptor.isRefreshDenied(e), isTrue, reason: '$e');
+    }
+    for (final e in <Object>[
+      http(429),
+      http(500),
+      http(503),
+      api(null),
+      api(502),
+      AccountLockedException(DateTime.now()),
+      NetworkException('sem rede'),
+      Exception('qualquer'),
+      StateError('sem refresh'),
+    ]) {
+      expect(ArchbaseAuthInterceptor.isRefreshDenied(e), isFalse, reason: '$e');
+    }
   });
 
   group('X-TENANT-ID segue o tenant do token', () {

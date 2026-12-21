@@ -11,6 +11,7 @@ class _FakeIdp implements ArchbaseIdpTokenProvider {
   int signIns = 0;
   int refreshes = 0;
   bool canRefresh = true;
+  Object? refreshError;
 
   @override
   Future<ArchbaseIdpTokens> signIn() async {
@@ -21,6 +22,7 @@ class _FakeIdp implements ArchbaseIdpTokenProvider {
   @override
   Future<ArchbaseIdpTokens?> refresh() async {
     refreshes++;
+    if (refreshError case final e?) throw e;
     if (!canRefresh) return null;
     return ArchbaseIdpTokens(accessToken: 'idp-r$refreshes', idToken: 'id-tok');
   }
@@ -156,6 +158,37 @@ void main() {
     expect(t.auth.isAuthenticated.value, isFalse);
     expect(await t.tokens.readAccessToken(), isNull);
   });
+
+  test('IdP fora do ar na renovação: a sessão continua', () async {
+    final t = await setup(backend);
+    await t.auth.loginWithIdp();
+    t.idp.refreshError = Exception('sem rede');
+
+    await t.auth.apiClient.raw
+        .get<dynamic>('/api/v1/pedidos')
+        .then((_) {}, onError: (_) {});
+
+    expect(t.auth.isAuthenticated.value, isTrue);
+    expect(await t.tokens.readAccessToken(), acc1);
+  });
+
+  for (final (status, continua) in [(401, false), (503, true)]) {
+    test('troca na renovação com $status: sessão ${continua ? 'fica' : 'cai'}',
+        () async {
+      var trocas = 0;
+      final t = await setup((o) =>
+          o.path.endsWith('/auth/oidc/exchange') && ++trocas > 1
+              ? ScriptedResponse(status)
+              : backend(o));
+      await t.auth.loginWithIdp();
+
+      await t.auth.apiClient.raw
+          .get<dynamic>('/api/v1/pedidos')
+          .then((_) {}, onError: (_) {});
+
+      expect(t.auth.isAuthenticated.value, continua);
+    });
+  }
 
   test(
       'logoutWithIdp: logout do core, /oidc/logout com o token do IdP e end_session',
