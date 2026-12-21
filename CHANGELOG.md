@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.1 — renovação que falha não trava as chamadas nem derruba a sessão à toa
+
+### Corrigido
+- **Chamadas paradas para sempre quando o refresh falhava.** Vários 401 juntos esperavam o mesmo `Future`, que terminava em erro. O Dio 5.10.0 roda o interceptor de cada chamada numa zona de erro própria, e o erro não atravessa zonas: só a chamada que começou a renovação terminava. O `Future` compartilhado agora nunca termina em erro, e cada chamada termina com o próprio 401. (O Dio 5.11.0 também corrigiu o lado dele; a correção aqui vale para qualquer versão.)
+- **Logout só quando o servidor nega a renovação.** Rede caída, timeout, 429, 5xx ou resposta 200 sem token durante o refresh chamavam `onAuthFailure` e deslogavam. Agora só a recusa chama: `AuthException` (ex.: `RefreshFailedException`) ou resposta 400, 401 ou 403. Nos demais casos a sessão continua, e o próximo 401 tenta de novo.
+- **`onAuthFailure` uma vez por renovação negada**, não uma por chamada da rajada. Se ele lançar, a chamada termina mesmo assim.
+- Um callback de refresh que lança de forma síncrona deixava o interceptor travado para todas as chamadas seguintes.
+
+### Alterado
+- **`performRefresh`/`refreshSession` que lançam exceção genérica não deslogam mais.** Quem faz `throw Exception(...)` quando o backend nega deve lançar `RefreshFailedException`. E quem converte qualquer erro em `RefreshFailedException` deve deixar passar os de rede e 5xx.
+- **`ArchbaseIdpTokenProvider.refresh`**: `null` é recusa (a sessão cai); exceção é falha passageira (a sessão continua). Quem copiou o exemplo do README com `flutter_appauth` precisa devolver `null` em `invalid_grant` — ver o exemplo atualizado.
+
+### Adicionado
+- `ArchbaseAuthInterceptor.isRefreshDenied(error)`, a regra acima.
+
 ## 0.9.0 — contrato do archbase-security 4.x
 
 ### Corrigido

@@ -53,6 +53,10 @@ abstract class ArchbaseAuthService<U extends ArchbaseUser>
 
   /// Executa o refresh chamando o endpoint configurado.
   /// Recebe o `refreshToken` salvo. Devolve o novo `ArchbaseTokenSet`.
+  ///
+  /// Se o backend **negar**, lance [RefreshFailedException] (ou deixe passar o erro 400, 401 ou
+  /// 403): a sessão local cai. Qualquer outro erro (rede, timeout, 5xx) mantém a sessão; não o
+  /// converta em [RefreshFailedException].
   Future<ArchbaseTokenSet> performRefresh(String refreshToken);
 
   /// Encerra a sessão no backend. Chamado por [logout] antes de limpar os tokens locais; a falha
@@ -150,7 +154,8 @@ abstract class ArchbaseAuthService<U extends ArchbaseUser>
   }
 
   /// Obtém um par novo quando o backend recusa o access token (401). Chamado pelo
-  /// interceptor, uma vez por rajada de 401; a falha (qualquer exceção) derruba a sessão local.
+  /// interceptor, uma vez por rajada de 401. Só a recusa derruba a sessão local — as mesmas regras de
+  /// erro de [performRefresh].
   ///
   /// Padrão: lê o refresh token guardado e chama [performRefresh]. Sessões sem refresh token
   /// (ex.: troca de token de IdP) sobrescrevem.

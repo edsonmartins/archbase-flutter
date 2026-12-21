@@ -190,6 +190,32 @@ void main() {
       expect(t.adapter.requests.where((r) => r.path.endsWith('/auth/logout')),
           isEmpty);
     });
+
+    for (final (nome, resposta) in [
+      ('500', const ScriptedResponse(500, {'message': 'erro'})),
+      ('429', const ScriptedResponse(429, {'error': 'TOO_MANY_ATTEMPTS'})),
+      ('200 sem token (portal cativo)', const ScriptedResponse(200, '<html>')),
+    ]) {
+      test('refresh com $nome não derruba a sessão', () async {
+        final t = await setup((o) {
+          if (o.path.endsWith('/auth/login')) {
+            return ScriptedResponse(200, _loginBody());
+          }
+          if (o.path.endsWith('/auth/refresh-token')) return resposta;
+          return const ScriptedResponse(401, null);
+        });
+        await t.auth.login({'email': 'ana@x.com', 'password': 's'});
+
+        final resps = await Future.wait([
+          for (var i = 0; i < 5; i++)
+            t.auth.apiClient.getJson('/api/v1/item/$i', (j) => j),
+        ]).timeout(const Duration(seconds: 5));
+
+        expect(resps.map((r) => r.statusCode), everyElement(401));
+        expect(t.auth.isAuthenticated.value, isTrue);
+        expect(await t.tokens.readRefreshToken(), 'ref-1');
+      });
+    }
   });
 
   group('logout', () {

@@ -4,14 +4,23 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 
 import '../../core/archbase_storage_keys.dart';
+import '../../core/exceptions/api_exception.dart';
+import '../../core/exceptions/auth_exception.dart';
 import '../storage/archbase_storage_service.dart';
 
 /// Função que tenta renovar o token chamando o endpoint de refresh.
-/// Deve devolver o novo `accessToken` ou lançar [Exception] em caso de falha.
+/// Deve devolver o novo `accessToken` ou lançar em caso de falha.
+///
+/// O erro diz se a sessão acabou: só a recusa ([ArchbaseAuthInterceptor.isRefreshDenied]) chama
+/// [OnAuthFailure]. Quem traduz o erro do backend lança [RefreshFailedException] quando a
+/// renovação foi negada, e deixa passar os demais (rede, timeout, 5xx).
 typedef RefreshTokenCallback = Future<String> Function();
 
-/// Função opcional disparada quando o refresh falha (logout).
+/// Função opcional disparada quando o refresh é **negado** (logout), uma vez por renovação.
 typedef OnAuthFailure = Future<void> Function();
+
+/// Fim de uma renovação: o token novo, ou `null` e se o servidor a negou.
+typedef _RefreshOutcome = ({String? token, bool denied});
 
 /// Anexa o `Bearer` token e o `X-TENANT-ID`, e tenta refresh automático em 401.
 ///
@@ -23,8 +32,8 @@ typedef OnAuthFailure = Future<void> Function();
 ///
 /// **403.** Os de autorização ([authorizationErrorCodes]) propagam sem refresh. Os demais ainda
 /// ganham uma tentativa de refresh e repetição, para backends que respondem 403 a token revogado.
-/// Só a falha do **refresh** chama [onAuthFailure]: se a repetição falhar, o erro dela propaga e
-/// a sessão continua.
+/// Só a **recusa do refresh** chama [onAuthFailure] (ver [isRefreshDenied]). Se a rede caiu no
+/// meio da renovação, ou se a repetição falhar, o erro propaga e a sessão continua.
 class ArchbaseAuthInterceptor extends Interceptor {
   ArchbaseAuthInterceptor({
     required this.storage,
@@ -74,7 +83,7 @@ class ArchbaseAuthInterceptor extends Interceptor {
   static const String _tenantAutoExtra = '__tenantAuto';
 
   // Garante que múltiplos 401 paralelos resultem em UM único refresh.
-  Completer<String>? _refreshing;
+  Future<_RefreshOutcome>? _refreshing;
 
   bool _isPublic(String path) {
     return publicPaths.any((p) => path.contains(p));
@@ -138,13 +147,17 @@ class ArchbaseAuthInterceptor extends Interceptor {
       return;
     }
 
-    final String newToken;
-    try {
-      newToken = await _coordinatedRefresh();
-    } catch (_) {
-      // Só aqui a sessão acabou: o refresh foi recusado.
-      await onAuthFailure?.call();
-      handler.next(err);
+    final startedRefresh = _refreshing == null;
+    final outcome = await _coordinatedRefresh();
+    final newToken = outcome.token;
+    if (newToken == null) {
+      try {
+        // Só a recusa encerra a sessão, e quem avisa é a chamada que começou a renovação: as
+        // outras da mesma rajada só propagam o próprio erro.
+        if (outcome.denied && startedRefresh) await onAuthFailure?.call();
+      } finally {
+        handler.next(err);
+      }
       return;
     }
 
@@ -197,18 +210,38 @@ class ArchbaseAuthInterceptor extends Interceptor {
     }
   }
 
-  Future<String> _coordinatedRefresh() {
-    if (_refreshing != null) return _refreshing!.future;
-    final completer = Completer<String>();
-    _refreshing = completer;
-    refresh().then((token) {
-      completer.complete(token);
-    }).catchError((Object e) {
-      completer.completeError(e);
-    }).whenComplete(() {
+  /// `true` se [error], lançado pelo refresh, é o servidor **negando** a renovação: uma
+  /// [AuthException] (ex.: [RefreshFailedException]) ou uma resposta 400, 401 ou 403.
+  ///
+  /// Rede, timeout, 429, 5xx e qualquer outro erro não dizem nada sobre a sessão: ela continua, e
+  /// o próximo 401 tenta renovar de novo.
+  static bool isRefreshDenied(Object error) {
+    // 429: o backend pediu para esperar, não recusou a sessão.
+    if (error is AccountLockedException) return false;
+    if (error is AuthException) return true;
+    final status = switch (error) {
+      DioException() => error.response?.statusCode,
+      ApiException() => error.statusCode,
+      _ => null,
+    };
+    return status == 400 || status == 401 || status == 403;
+  }
+
+  /// O `Future` compartilhado **nunca termina em erro**. O Dio 5.10.0 roda o interceptor de cada
+  /// chamada numa zona de erro própria, e o erro de um `Future` não atravessa zonas: só a chamada
+  /// que começou a renovação o recebia, e as outras esperavam para sempre.
+  Future<_RefreshOutcome> _coordinatedRefresh() {
+    return _refreshing ??= _runRefresh().whenComplete(() {
       _refreshing = null;
     });
-    return completer.future;
+  }
+
+  Future<_RefreshOutcome> _runRefresh() async {
+    try {
+      return (token: await refresh(), denied: false);
+    } catch (e) {
+      return (token: null, denied: isRefreshDenied(e));
+    }
   }
 
   Future<String?> _maybe(FutureOr<String?> Function()? provider) async {

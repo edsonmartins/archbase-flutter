@@ -99,7 +99,7 @@ Após o `init`, ficam disponíveis (sem container DI):
 - `SyncOperation`, `SyncMethod` — modelo da fila offline
 
 ### `services/`
-- **api** — `ArchbaseApiClient` com `getJson`, `getList`, `getPaged`, `postJson`, `putJson`, `delete`, `upload`. Interceptors de auth (Bearer, `X-TENANT-ID` do claim `tenantId` do token, refresh coordenado em 401; 403 de permissão propaga sem deslogar), logging conciso, normalização de erros
+- **api** — `ArchbaseApiClient` com `getJson`, `getList`, `getPaged`, `postJson`, `putJson`, `delete`, `upload`. Interceptors de auth (Bearer, `X-TENANT-ID` do claim `tenantId` do token, refresh coordenado em 401, com logout só se o servidor negar a renovação; 403 de permissão propaga sem deslogar), logging conciso, normalização de erros
 - **auth** — `ArchbaseAuthService<U extends ArchbaseUser>` abstrata (você implementa `performLogin` e `performRefresh` — o resto está pronto). `ArchbaseSecurityAuthService` e `ArchbaseOidcAuthService` já implementados para o archbase-security (ver [Autenticação com o archbase-security](#autenticação-com-o-archbase-security)). `SimpleArchbaseUser` para casos simples. `ArchbaseTokenHolder` para persistência segura
 - **cache** — `ArchbaseCacheService` com TTL, purge automática
 - **connectivity** — `ArchbaseConnectivityService` com `isConnected`, tipo de conexão, streams `onConnected/onDisconnected`
@@ -164,7 +164,7 @@ se houver, vai no `baseUrl`.
 | `login({email ou username, password, tenantId?, context?})` | `POST /api/v1/auth/login` | 401 `InvalidCredentialsException`, 429 `AccountLockedException` (`retryAfter`), `CREDENTIALS_EXPIRED` `CredentialsExpiredException`, `MfaRequiredException`, `TenantSelectionRequiredException` |
 | `verifyMfa(code)` / `cancelMfa()` | `POST /api/v1/auth/mfa/verify` `{challengeToken, code}` | 401 `InvalidCredentialsException` (o desafio continua em `pendingMfa`) |
 | `fetchTenants(email)` | `GET /api/v1/auth/tenants?email=` | 429 `AccountLockedException` |
-| refresh (automático, no 401) | `POST /api/v1/auth/refresh-token` `{token}` | sessão local derrubada |
+| refresh (automático, no 401) | `POST /api/v1/auth/refresh-token` `{token}` | 400, 401 ou 403: sessão local derrubada. Rede, timeout, 429 ou 5xx: a sessão continua |
 | `logout()` | `POST /api/v1/auth/logout` (revoga access e refresh) | ignorada; a sessão local cai |
 | `changePassword(currentPassword:, newPassword:, confirmationPassword:)` | `PATCH /api/v1/user` | `ApiException` com a mensagem do 400 |
 | `sendResetPasswordEmail(email)` | `POST /api/v1/auth/sendResetPasswordEmail/{email}` | `ApiException` |
@@ -220,9 +220,15 @@ class AppAuthIdp implements ArchbaseIdpTokenProvider {
       return atual;
     }
     if (_refreshToken == null) return null;   // sem renovação: o app volta ao login
-    final r = await _appAuth.token(TokenRequest(clientId, redirectUrl,
-        issuer: 'https://idp.exemplo.com/realms/x', refreshToken: _refreshToken));
-    return _guardar(r);
+    try {
+      final r = await _appAuth.token(TokenRequest(clientId, redirectUrl,
+          issuer: 'https://idp.exemplo.com/realms/x', refreshToken: _refreshToken));
+      return _guardar(r);
+    } on FlutterAppAuthPlatformException catch (e) {
+      // O IdP recusou: null derruba a sessão. Os demais erros (rede) propagam e ela continua.
+      if (e.platformErrorDetails.error == 'invalid_grant') return null;
+      rethrow;
+    }
   }
 
   ArchbaseIdpTokens _guardar(TokenResponse r) {
